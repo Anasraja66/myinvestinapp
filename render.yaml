@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: myinvestin-api
+    runtime: docker
+    rootDir: backend
+    dockerfilePath: ./Dockerfile
+    plan: starter
+    healthCheckPath: /api/health
+    envVars:
+      - key: MYINVESTIN_JWT_SECRET
+        generateValue: true
+      - key: MYINVESTIN_DB_PATH
+        value: /var/data/myinvestin.db
+    disk:
+      name: myinvestin-data
+      mountPath: /var/data
+      sizeGB: 2

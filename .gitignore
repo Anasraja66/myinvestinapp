@@ -1,0 +1,40 @@
+# Python & FastAPI Backend
+backend/.venv/
+**/__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+**/.pytest_cache/
+backend/*.db
+backend/*.sqlite
+backend/*.sqlite3
+backend/media/
+.env
+**/.env
+!.env.example
+!**/.env.example
+
+# Flutter / Dart / Build outputs
+myinvestin_app/build/
+myinvestin_app/.dart_tool/
+myinvestin_app/.flutter-plugins-dependencies
+myinvestin_app/.pub-cache/
+myinvestin_app/.pub/
+myinvestin_app/coverage/
+
+# Android / iOS signing & local secrets
+myinvestin_app/android/key.properties
+**/*.jks
+**/*.keystore
+myinvestin_app/android/local.properties
+myinvestin_app/android/.gradle/
+myinvestin_app/ios/Pods/
+myinvestin_app/ios/.symlinks/
+
+# IDEs & OS
+.idea/
+**/.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db

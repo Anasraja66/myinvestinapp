@@ -1,0 +1,271 @@
+"""Saved properties, inquiries, reports, notifications, subscriptions, and waitlist."""
+
+from __future__ import annotations
+
+import uuid
+from typing import Any, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, status
+
+from pydantic import BaseModel, Field
+
+from ..core.database import get_conn, now_iso
+from ..core.security import get_current_user, get_optional_user
+from ..schemas.engagement import (
+    GuestInquiryRequest,
+    IAPVerifyRequest,
+    ReportRequest,
+    SavePropertyRequest,
+    StripeCheckoutRequest,
+    WaitlistRequest,
+)
+from ..services.serializers import serialize_property
+
+router = APIRouter(prefix="/api", tags=["Engagement & Billing"])
+
+SUBSCRIPTION_PLANS: list[dict[str, Any]] = [
+    {
+        "id": "starter",
+        "name": "Starter",
+        "role_target": "investor",
+        "amount": 1000,
+        "currency": "gbp",
+        "interval": "month",
+        "interval_count": 1,
+        "tax_behavior": "inclusive",
+        "badge": None,
+        "subtitle": "Perfect for investors",
+        "features": ["Unlimited property browsing", "5 AI Finder valuations / month", "Mortgage & SDLT calculators"],
+    },
+    {
+        "id": "business",
+        "name": "Business",
+        "role_target": "investor",
+        "amount": 2900,
+        "currency": "gbp",
+        "interval": "month",
+        "interval_count": 1,
+        "tax_behavior": "inclusive",
+        "badge": "Most Popular",
+        "subtitle": "Most popular",
+        "features": ["Unlimited AI Property Finder", "BMV & yield deal alerts", "HM Land Registry comparables", "Priority agent support"],
+    },
+    {
+        "id": "pro",
+        "name": "Pro",
+        "role_target": "investor",
+        "amount": 4900,
+        "currency": "gbp",
+        "interval": "month",
+        "interval_count": 1,
+        "tax_behavior": "inclusive",
+        "badge": "Best Value",
+        "subtitle": "For serious investors",
+        "features": ["Everything in Business", "Off-market sourcing feed", "Bulk CSV/PDF deal exports", "Dedicated account manager"],
+    },
+    {
+        "id": "agent_pro",
+        "name": "Agent Growth",
+        "role_target": "agent",
+        "amount": 5900,
+        "currency": "gbp",
+        "interval": "month",
+        "interval_count": 1,
+        "tax_behavior": "inclusive",
+        "badge": "Most Popular",
+        "subtitle": "For estate agents & sourcers",
+        "features": ["Unlimited verified listings", "Featured placement in search", "Direct buyer lead CRM", "Agency branding badge"],
+    },
+]
+
+
+@router.get("/saved-properties")
+@router.get("/saved-properties/")
+def list_saved_properties(current_user: dict[str, Any] = Depends(get_current_user)) -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT p.* FROM properties p
+            INNER JOIN saved_properties s ON s.property_id = p.id
+            WHERE s.user_id = ?
+            ORDER BY s.created_at DESC
+            """,
+            (current_user["id"],),
+        ).fetchall()
+        return [serialize_property(conn, r) for r in rows]
+
+
+@router.post("/saved-properties")
+def save_property(
+    payload: SavePropertyRequest,
+    current_user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    with get_conn() as conn:
+        if not conn.execute("SELECT id FROM properties WHERE id = ?", (payload.property_id,)).fetchone():
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Property not found")
+        conn.execute(
+            "INSERT OR IGNORE INTO saved_properties (user_id, property_id, created_at) VALUES (?, ?, ?)",
+            (current_user["id"], payload.property_id, now_iso()),
+        )
+    return {"success": True, "property_id": payload.property_id}
+
+
+@router.delete("/saved-properties/{property_id}")
+def unsave_property(
+    property_id: int,
+    current_user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    with get_conn() as conn:
+        conn.execute(
+            "DELETE FROM saved_properties WHERE user_id = ? AND property_id = ?",
+            (current_user["id"], property_id),
+        )
+    return {"success": True, "property_id": property_id}
+
+
+@router.post("/inquiries/guest", status_code=status.HTTP_201_CREATED)
+def submit_inquiry(
+    payload: GuestInquiryRequest,
+    current_user: Optional[dict[str, Any]] = Depends(get_optional_user),
+) -> dict[str, Any]:
+    lead_id = f"LEAD-{uuid.uuid4().hex[:8].upper()}"
+    ts = now_iso()
+    with get_conn() as conn:
+        prop = conn.execute("SELECT id, title, owner_id FROM properties WHERE id = ?", (payload.property_id,)).fetchone()
+        if not prop:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Property not found")
+        conn.execute(
+            """
+            INSERT INTO inquiries (
+                lead_id, property_id, user_id, buyer_name, buyer_phone,
+                buyer_email, message, contact_preference, status, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'new', ?)
+            """,
+            (
+                lead_id, payload.property_id, current_user["id"] if current_user else None,
+                payload.buyer_name.strip(), payload.buyer_phone.strip(), payload.buyer_email,
+                payload.message.strip(), payload.contact_preference, ts,
+            ),
+        )
+        conn.execute(
+            "INSERT INTO notifications (user_id, category, title, subtitle, is_read, created_at) VALUES (?, 'message', ?, ?, 0, ?)",
+            (prop["owner_id"], "New viewing enquiry", f"{payload.buyer_name} enquired about {prop['title']}", ts),
+        )
+    return {"lead_id": lead_id, "status": "submitted"}
+
+
+@router.get("/inquiries/my-leads")
+def my_leads(current_user: dict[str, Any] = Depends(get_current_user)) -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT i.*, p.title AS property_title, p.city AS property_city, p.price AS property_price
+            FROM inquiries i
+            INNER JOIN properties p ON p.id = i.property_id
+            WHERE i.user_id = ? OR p.owner_id = ?
+            ORDER BY i.id DESC
+            """,
+            (current_user["id"], current_user["id"]),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+class LeadReplyPayload(BaseModel):
+    reply_text: str = Field(min_length=2)
+
+
+@router.patch("/inquiries/{lead_id}/reply")
+def reply_to_lead(
+    lead_id: str,
+    payload: LeadReplyPayload,
+    current_user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    """Allow listing owner/agent or admin to reply to a buyer enquiry."""
+    with get_conn() as conn:
+        row = conn.execute(
+            """
+            SELECT i.lead_id, i.user_id AS buyer_user_id, p.owner_id, p.title
+            FROM inquiries i
+            INNER JOIN properties p ON p.id = i.property_id
+            WHERE i.lead_id = ?
+            """,
+            (lead_id,),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Lead not found")
+        if row["owner_id"] != current_user["id"] and current_user.get("role") != "admin":
+            raise HTTPException(status_code=403, detail="Only listing owner/agent can reply")
+        conn.execute(
+            "UPDATE inquiries SET status = 'replied', reply_text = ? WHERE lead_id = ?",
+            (payload.reply_text.strip(), lead_id),
+        )
+        if row["buyer_user_id"]:
+            conn.execute(
+                "INSERT INTO notifications (user_id, category, title, subtitle, is_read, created_at) VALUES (?, 'message', ?, ?, 0, ?)",
+                (row["buyer_user_id"], "Enquiry reply received", f"Update on {row['title']}: {payload.reply_text.strip()[:70]}", now_iso()),
+            )
+    return {"lead_id": lead_id, "status": "replied", "reply_text": payload.reply_text.strip()}
+
+
+@router.post("/reports", status_code=status.HTTP_201_CREATED)
+def report_listing(payload: ReportRequest) -> dict[str, Any]:
+    ref = f"RPT-{uuid.uuid4().hex[:8].upper()}"
+    with get_conn() as conn:
+        conn.execute(
+            "INSERT INTO reports (reference, property_id, reason, created_at) VALUES (?, ?, ?, ?)",
+            (ref, payload.property_id, payload.reason.strip(), now_iso()),
+        )
+    return {"reference": ref, "status": "received"}
+
+
+@router.get("/notifications")
+def list_notifications(current_user: Optional[dict[str, Any]] = Depends(get_optional_user)) -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        if current_user:
+            rows = conn.execute(
+                "SELECT * FROM notifications WHERE user_id IS NULL OR user_id = ? ORDER BY id DESC",
+                (current_user["id"],),
+            ).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM notifications WHERE user_id IS NULL ORDER BY id DESC").fetchall()
+        return [dict(r) for r in rows]
+
+
+@router.get("/stripe/catalog")
+def stripe_catalog() -> list[dict[str, Any]]:
+    return SUBSCRIPTION_PLANS
+
+
+@router.post("/stripe/checkout")
+def stripe_checkout(
+    payload: StripeCheckoutRequest,
+    current_user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    plan = next((p for p in SUBSCRIPTION_PLANS if p["id"] == payload.plan_id), SUBSCRIPTION_PLANS[1])
+    return {
+        "checkout_url": f"https://checkout.stripe.com/pay/demo_{plan['id']}_{current_user['id'][:8]}",
+        "plan": plan,
+    }
+
+
+@router.post("/subscriptions/verify-iap")
+def verify_iap(
+    payload: IAPVerifyRequest,
+    current_user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE users SET subscription_status = 'active', subscription_plan = ?, updated_at = ? WHERE id = ?",
+            (payload.product_id, now_iso(), current_user["id"]),
+        )
+    return {"verified": True, "platform": payload.platform, "subscription_status": "active", "plan": payload.product_id}
+
+
+@router.post("/waitlist")
+def join_waitlist(payload: WaitlistRequest) -> dict[str, Any]:
+    with get_conn() as conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO waitlist (email, consent, created_at) VALUES (?, ?, ?)",
+            (payload.email.strip().lower(), 1 if payload.consent else 0, now_iso()),
+        )
+    return {"success": True}

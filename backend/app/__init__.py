@@ -1,0 +1,1 @@
+"""MyInvestIn FastAPI backend package."""
