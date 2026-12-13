@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from typing import Iterator
 
-from .config import MEDIA_DIR, get_db_path
+from .config import get_db_path, get_media_dir
 
 
 @contextmanager
@@ -34,9 +34,10 @@ def now_iso() -> str:
 
 def init_db() -> None:
     """Create database tables if needed and seed initial data when empty."""
-    MEDIA_DIR.mkdir(parents=True, exist_ok=True)
-    (MEDIA_DIR / "properties").mkdir(parents=True, exist_ok=True)
-    (MEDIA_DIR / "evidence").mkdir(parents=True, exist_ok=True)
+    media_dir = get_media_dir()
+    media_dir.mkdir(parents=True, exist_ok=True)
+    (media_dir / "properties").mkdir(parents=True, exist_ok=True)
+    (media_dir / "evidence").mkdir(parents=True, exist_ok=True)
 
     with get_conn() as conn:
         conn.executescript(
@@ -169,6 +170,16 @@ def init_db() -> None:
                 email TEXT UNIQUE NOT NULL,
                 consent INTEGER NOT NULL DEFAULT 1,
                 created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS password_resets (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id TEXT NOT NULL,
+                code_hash TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                used INTEGER NOT NULL DEFAULT 0,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
             );
             """
         )

@@ -9,7 +9,7 @@ from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
 
-from ..core.config import MEDIA_DIR
+from ..core.config import get_media_dir
 from ..core.database import get_conn, now_iso
 from ..core.security import get_current_user
 from ..schemas.property import PropertyCreateRequest, PropertyUpdateRequest
@@ -181,7 +181,7 @@ async def upload_property_images(
         if row["owner_id"] != current_user["id"]:
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not property owner")
 
-    prop_dir = MEDIA_DIR / "properties" / str(property_id)
+    prop_dir = get_media_dir() / "properties" / str(property_id)
     prop_dir.mkdir(parents=True, exist_ok=True)
     saved_urls: list[str] = []
     ts = now_iso()
@@ -214,7 +214,7 @@ async def upload_listing_evidence(
     if len(content) > 10 * 1024 * 1024:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Document exceeds 10 MB limit")
 
-    ev_dir = MEDIA_DIR / "evidence" / str(property_id)
+    ev_dir = get_media_dir() / "evidence" / str(property_id)
     ev_dir.mkdir(parents=True, exist_ok=True)
     ext = Path(file.filename or "doc.pdf").suffix.lower() or ".pdf"
     ref = f"EVD-{uuid.uuid4().hex[:8].upper()}"

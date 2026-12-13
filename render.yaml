@@ -11,6 +11,8 @@ services:
         generateValue: true
       - key: MYINVESTIN_DB_PATH
         value: /var/data/myinvestin.db
+      - key: MYINVESTIN_MEDIA_DIR
+        value: /var/data/media
     disk:
       name: myinvestin-data
       mountPath: /var/data

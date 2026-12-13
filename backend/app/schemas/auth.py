@@ -29,3 +29,22 @@ class UserUpdateRequest(BaseModel):
     agency_website: Optional[str] = None
     agent_license_no: Optional[str] = None
     agent_bio: Optional[str] = None
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(min_length=1)
+    new_password: str = Field(min_length=6)
+
+
+class ForgotPasswordRequest(BaseModel):
+    email: str
+
+
+class ResetPasswordRequest(BaseModel):
+    email: str
+    code: str = Field(min_length=4)
+    new_password: str = Field(min_length=6)
+
+
+class DeleteAccountRequest(BaseModel):
+    password: str = Field(min_length=1)

@@ -117,6 +117,69 @@ class ApiClient {
     return UserProfile.fromJson(_decode(res) as Map<String, dynamic>);
   }
 
+  Future<void> changePassword({
+    required String currentPassword,
+    required String newPassword,
+  }) async {
+    final res = await http
+        .post(
+          _uri('/api/auth/change-password'),
+          headers: _headers(),
+          body: jsonEncode({
+            'current_password': currentPassword,
+            'new_password': newPassword,
+          }),
+        )
+        .timeout(const Duration(seconds: 12));
+    _decode(res);
+  }
+
+  Future<({bool emailSent, String message})> forgotPassword(
+      String email) async {
+    final res = await http
+        .post(
+          _uri('/api/auth/forgot-password'),
+          headers: _headers(),
+          body: jsonEncode({'email': email}),
+        )
+        .timeout(const Duration(seconds: 12));
+    final data = _decode(res) as Map<String, dynamic>;
+    return (
+      emailSent: data['email_sent'] == true,
+      message: '${data['message'] ?? 'Reset request sent.'}',
+    );
+  }
+
+  Future<void> resetPassword({
+    required String email,
+    required String code,
+    required String newPassword,
+  }) async {
+    final res = await http
+        .post(
+          _uri('/api/auth/reset-password'),
+          headers: _headers(),
+          body: jsonEncode({
+            'email': email,
+            'code': code,
+            'new_password': newPassword,
+          }),
+        )
+        .timeout(const Duration(seconds: 12));
+    _decode(res);
+  }
+
+  Future<void> deleteAccount(String password) async {
+    final res = await http
+        .post(
+          _uri('/api/auth/delete-account'),
+          headers: _headers(),
+          body: jsonEncode({'password': password}),
+        )
+        .timeout(const Duration(seconds: 12));
+    _decode(res);
+  }
+
   Future<({int total, List<PropertyItem> items})> fetchProperties({
     String? listingIntent,
     String? city,

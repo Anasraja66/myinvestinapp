@@ -88,6 +88,143 @@ class _AuthScreenState extends State<AuthScreen> {
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(msg)));
   }
 
+  Future<void> _showForgotPasswordDialog() async {
+    final emailCtrl = TextEditingController(text: _emailCtrl.text.trim());
+    final codeCtrl = TextEditingController();
+    final newPassCtrl = TextEditingController();
+    var codeRequested = false;
+    var busy = false;
+    String? statusMsg;
+
+    await showDialog<void>(
+      context: context,
+      builder: (dialogCtx) => StatefulBuilder(
+        builder: (dialogCtx, setDialogState) => AlertDialog(
+          title: const Text('Reset Password'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                  controller: emailCtrl,
+                  keyboardType: TextInputType.emailAddress,
+                  decoration: const InputDecoration(
+                    labelText: 'Account Email',
+                    hintText: 'name@example.com',
+                  ),
+                ),
+                if (codeRequested) ...[
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: codeCtrl,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: '6-digit Reset Code',
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: newPassCtrl,
+                    obscureText: true,
+                    decoration: const InputDecoration(
+                      labelText: 'New Password (min 6 chars)',
+                    ),
+                  ),
+                ],
+                if (statusMsg != null) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    statusMsg!,
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      color: AppColors.mutedStrong,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: busy ? null : () => Navigator.pop(dialogCtx),
+              child: const Text('Close'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(minimumSize: const Size(120, 42)),
+              onPressed: busy
+                  ? null
+                  : () async {
+                      final email = emailCtrl.text.trim();
+                      if (email.isEmpty) {
+                        setDialogState(
+                            () => statusMsg = 'Please enter your email.');
+                        return;
+                      }
+                      setDialogState(() {
+                        busy = true;
+                        statusMsg = null;
+                      });
+                      try {
+                        if (!codeRequested) {
+                          final res =
+                              await widget.appState.api.forgotPassword(email);
+                          if (!dialogCtx.mounted) return;
+                          setDialogState(() {
+                            busy = false;
+                            codeRequested = true;
+                            statusMsg = res.message;
+                          });
+                        } else {
+                          if (codeCtrl.text.trim().length < 4 ||
+                              newPassCtrl.text.length < 6) {
+                            setDialogState(() {
+                              busy = false;
+                              statusMsg =
+                                  'Enter the reset code and a 6+ char password.';
+                            });
+                            return;
+                          }
+                          await widget.appState.api.resetPassword(
+                            email: email,
+                            code: codeCtrl.text.trim(),
+                            newPassword: newPassCtrl.text,
+                          );
+                          if (!dialogCtx.mounted) return;
+                          Navigator.pop(dialogCtx);
+                          if (!mounted) return;
+                          _emailCtrl.text = email;
+                          _showMsg('Password reset! You can now log in.');
+                        }
+                      } catch (e) {
+                        if (dialogCtx.mounted) {
+                          setDialogState(() {
+                            busy = false;
+                            statusMsg = e.toString();
+                          });
+                        }
+                      }
+                    },
+              child: busy
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                          color: Colors.white, strokeWidth: 2),
+                    )
+                  : Text(codeRequested ? 'Reset Password' : 'Send Code'),
+            ),
+          ],
+        ),
+      ),
+    );
+    Future.delayed(const Duration(milliseconds: 300), () {
+      emailCtrl.dispose();
+      codeCtrl.dispose();
+      newPassCtrl.dispose();
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -304,9 +441,7 @@ class _AuthScreenState extends State<AuthScreen> {
                           Align(
                             alignment: Alignment.centerRight,
                             child: TextButton(
-                              onPressed: () => _showMsg(
-                                'Reset instructions sent via support@myinvestin.co.uk / Firebase.',
-                              ),
+                              onPressed: _showForgotPasswordDialog,
                               child: const Text(
                                 'Forgot password?',
                                 style: TextStyle(

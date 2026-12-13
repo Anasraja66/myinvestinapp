@@ -8,7 +8,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
-from .core.config import MEDIA_DIR
+from .core.config import get_media_dir
 from .core.database import init_db
 from .routers import admin, admin_web, ai_finder, auth, engagement, properties
 
@@ -34,8 +34,9 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-MEDIA_DIR.mkdir(parents=True, exist_ok=True)
-app.mount("/media", StaticFiles(directory=str(MEDIA_DIR)), name="media")
+media_dir = get_media_dir()
+media_dir.mkdir(parents=True, exist_ok=True)
+app.mount("/media", StaticFiles(directory=str(media_dir)), name="media")
 
 app.include_router(auth.router)
 app.include_router(properties.router)

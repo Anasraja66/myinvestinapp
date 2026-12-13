@@ -247,7 +247,7 @@ class ProfileScreen extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 12),
-          if (appState.isAuthenticated)
+          if (appState.isAuthenticated) ...[
             TextButton.icon(
               onPressed: () async {
                 await appState.logout();
@@ -268,7 +268,24 @@ class ProfileScreen extends StatelessWidget {
                   fontWeight: FontWeight.w700,
                 ),
               ),
-            )
+            ),
+            TextButton.icon(
+              onPressed: () => EditProfileScreen.showDeleteAccountDialog(
+                context,
+                appState,
+              ),
+              icon: const Icon(Icons.delete_outline,
+                  color: AppColors.muted, size: 18),
+              label: const Text(
+                'Delete Account',
+                style: TextStyle(
+                  color: AppColors.muted,
+                  fontWeight: FontWeight.w600,
+                  fontSize: 13,
+                ),
+              ),
+            ),
+          ]
           else
             ElevatedButton(
               onPressed: () => Navigator.push(

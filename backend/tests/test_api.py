@@ -12,7 +12,9 @@ from fastapi.testclient import TestClient
 @pytest.fixture()
 def client(tmp_path: Path):
     db_file = tmp_path / "test_myinvestin.db"
+    media_dir = tmp_path / "media"
     os.environ["MYINVESTIN_DB_PATH"] = str(db_file)
+    os.environ["MYINVESTIN_MEDIA_DIR"] = str(media_dir)
     from app.core.database import init_db
     from app.main import app
 
@@ -192,5 +194,53 @@ def test_admin_portal_and_agent_reply(client: TestClient):
     rep = client.patch(f"/api/inquiries/{lead_id}/reply", json={"reply_text": "Available tomorrow 3pm"}, headers=agent_hdr)
     assert rep.status_code == 200
     assert rep.json()["status"] == "replied"
+
+
+def test_change_password_and_delete_account(client: TestClient):
+    reg = client.post(
+        "/api/auth/register",
+        json={
+            "email": "delete.me@example.com",
+            "password": "OldPassword1",
+            "name": "Temp User",
+            "phone": "+447700900999",
+            "role": "buyer",
+        },
+    )
+    assert reg.status_code == 201
+    headers = {"Authorization": f"Bearer {reg.json()['access_token']}"}
+
+    # Wrong current password fails
+    bad_cp = client.post(
+        "/api/auth/change-password",
+        json={"current_password": "WrongPassword", "new_password": "NewPassword2"},
+        headers=headers,
+    )
+    assert bad_cp.status_code == 400
+
+    # Correct current password succeeds and login works with new password
+    ok_cp = client.post(
+        "/api/auth/change-password",
+        json={"current_password": "OldPassword1", "new_password": "NewPassword2"},
+        headers=headers,
+    )
+    assert ok_cp.status_code == 200
+    assert client.post("/api/auth/login", json={"email": "delete.me@example.com", "password": "NewPassword2"}).status_code == 200
+
+    # Forgot password endpoint records request cleanly
+    fp = client.post("/api/auth/forgot-password", json={"email": "delete.me@example.com"})
+    assert fp.status_code == 200
+    assert fp.json()["success"] is True
+
+    # Delete account requires matching password
+    bad_del = client.post("/api/auth/delete-account", json={"password": "WrongPassword"}, headers=headers)
+    assert bad_del.status_code == 400
+
+    ok_del = client.post("/api/auth/delete-account", json={"password": "NewPassword2"}, headers=headers)
+    assert ok_del.status_code == 200
+    assert ok_del.json()["deleted"] is True
+
+    # Token is no longer valid after account deletion
+    assert client.get("/api/auth/me", headers=headers).status_code == 401
 
 

@@ -144,6 +144,29 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> changePassword({
+    required String currentPassword,
+    required String newPassword,
+  }) async {
+    await api.changePassword(
+      currentPassword: currentPassword,
+      newPassword: newPassword,
+    );
+  }
+
+  Future<void> deleteAccount(String password) async {
+    await api.deleteAccount(password);
+    api.authToken = null;
+    currentUser = null;
+    leads = [];
+    savedIds.clear();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_kTokenKey);
+    await prefs.remove(_kSavedIdsKey);
+    notifyListeners();
+    await refreshProperties();
+  }
+
   Future<void> toggleSaved(int propertyId) async {
     final removing = savedIds.contains(propertyId);
     if (removing) {
