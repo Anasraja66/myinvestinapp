@@ -1,20 +1,154 @@
-"""SQLite connection management, schema DDL, and initial seed data."""
+"""Database connection management (PostgreSQL via DATABASE_URL or SQLite fallback), schema DDL, and initial seed data."""
 
 from __future__ import annotations
 
 import json
+import os
+import re
 import sqlite3
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from typing import Iterator
+from typing import Any, Iterable, Iterator, Optional
 
-from .config import get_db_path, get_media_dir
+from .config import get_database_url, get_db_path, get_media_dir, is_postgres
+
+_SERIAL_TABLES = {
+    "properties",
+    "property_images",
+    "inquiries",
+    "reports",
+    "listing_evidence",
+    "notifications",
+    "waitlist",
+    "password_resets",
+    "email_alerts",
+    "email_logs",
+}
+
+
+class _CompatRow(dict):
+    """Dictionary row supporting both column-name and positional index access."""
+
+    def __getitem__(self, key: Any) -> Any:
+        if isinstance(key, int):
+            return list(self.values())[key]
+        return super().__getitem__(key)
+
+
+def _replace_qmarks_with_pct_s(sql: str) -> str:
+    """Convert SQLite '?' placeholders to PostgreSQL '%s' outside string literals."""
+    out: list[str] = []
+    in_single = False
+    i = 0
+    while i < len(sql):
+        ch = sql[i]
+        if ch == "'":
+            out.append(ch)
+            if in_single and i + 1 < len(sql) and sql[i + 1] == "'":
+                out.append("'")
+                i += 2
+                continue
+            in_single = not in_single
+        elif ch == "?" and not in_single:
+            out.append("%s")
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _translate_sqlite_to_pg(sql: str, *, for_executemany: bool = False) -> tuple[str, bool]:
+    """Translate SQLite SQL syntax used across routers into PostgreSQL-compatible SQL."""
+    converted = _replace_qmarks_with_pct_s(sql.strip())
+    is_insert_or_ignore = bool(re.match(r"^\s*INSERT\s+OR\s+IGNORE\s+INTO\s+", converted, re.IGNORECASE))
+    if is_insert_or_ignore:
+        converted = re.sub(
+            r"^\s*INSERT\s+OR\s+IGNORE\s+INTO\s+",
+            "INSERT INTO ",
+            converted,
+            count=1,
+            flags=re.IGNORECASE,
+        )
+        if "ON CONFLICT" not in converted.upper():
+            converted = converted.rstrip(";") + " ON CONFLICT DO NOTHING"
+
+    wants_id = False
+    if not for_executemany and not is_insert_or_ignore and "RETURNING" not in converted.upper():
+        match = re.match(r"^\s*INSERT\s+INTO\s+([a-zA-Z_][a-zA-Z0-9_]*)", converted, re.IGNORECASE)
+        if match and match.group(1).lower() in _SERIAL_TABLES:
+            converted = converted.rstrip(";") + " RETURNING id"
+            wants_id = True
+    return converted, wants_id
+
+
+class _CompatCursor:
+    """Unified cursor exposing sqlite3-compatible fetchone/fetchall/lastrowid over psycopg."""
+
+    def __init__(self, cur: Any, lastrowid: Optional[int] = None) -> None:
+        self._cur = cur
+        self.lastrowid = lastrowid
+
+    def fetchone(self) -> Optional[_CompatRow]:
+        row = self._cur.fetchone()
+        return _CompatRow(row) if row is not None else None
+
+    def fetchall(self) -> list[_CompatRow]:
+        return [_CompatRow(r) for r in self._cur.fetchall()]
+
+
+class _PgCompatConnection:
+    """Thin wrapper over psycopg Connection providing sqlite3-style .execute/.executemany."""
+
+    def __init__(self, raw_conn: Any) -> None:
+        self._conn = raw_conn
+
+    def execute(self, sql: str, params: Iterable[Any] = ()) -> _CompatCursor:
+        stripped = sql.strip()
+        if stripped.upper().startswith("PRAGMA"):
+            return _CompatCursor(self._conn.cursor())
+        pg_sql, wants_id = _translate_sqlite_to_pg(stripped)
+        cur = self._conn.cursor()
+        cur.execute(pg_sql, tuple(params) if params is not None else ())
+        lastrowid = None
+        if wants_id:
+            inserted = cur.fetchone()
+            if inserted:
+                lastrowid = inserted["id"]
+        return _CompatCursor(cur, lastrowid=lastrowid)
+
+    def executemany(self, sql: str, seq_of_params: Iterable[Iterable[Any]]) -> None:
+        pg_sql, _ = _translate_sqlite_to_pg(sql, for_executemany=True)
+        with self._conn.cursor() as cur:
+            cur.executemany(pg_sql, [tuple(p) for p in seq_of_params])
+
+    def executescript(self, script: str) -> None:
+        for stmt in script.split(";"):
+            clean = stmt.strip()
+            if clean:
+                with self._conn.cursor() as cur:
+                    cur.execute(clean)
 
 
 @contextmanager
-def get_conn() -> Iterator[sqlite3.Connection]:
-    """Yield a SQLite connection with row factory and foreign keys enabled."""
+def get_conn() -> Iterator[Any]:
+    """Yield a PostgreSQL (when DATABASE_URL is set) or SQLite connection."""
+    if is_postgres():
+        import psycopg
+        from psycopg.rows import dict_row
+
+        raw_conn = psycopg.connect(get_database_url(), row_factory=dict_row)
+        compat = _PgCompatConnection(raw_conn)
+        try:
+            yield compat
+            raw_conn.commit()
+        except Exception:
+            raw_conn.rollback()
+            raise
+        finally:
+            raw_conn.close()
+        return
+
     db_path = get_db_path()
     db_path.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(str(db_path), check_same_thread=False)
@@ -23,6 +157,9 @@ def get_conn() -> Iterator[sqlite3.Connection]:
     try:
         yield conn
         conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
 
@@ -32,16 +169,7 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def init_db() -> None:
-    """Create database tables if needed and seed initial data when empty."""
-    media_dir = get_media_dir()
-    media_dir.mkdir(parents=True, exist_ok=True)
-    (media_dir / "properties").mkdir(parents=True, exist_ok=True)
-    (media_dir / "evidence").mkdir(parents=True, exist_ok=True)
-
-    with get_conn() as conn:
-        conn.executescript(
-            """
+_SCHEMA_DDL_TEMPLATE = """
             CREATE TABLE IF NOT EXISTS users (
                 id TEXT PRIMARY KEY,
                 firebase_uid TEXT UNIQUE,
@@ -57,7 +185,7 @@ def init_db() -> None:
                 agency_website TEXT DEFAULT '',
                 agent_license_no TEXT DEFAULT '',
                 agent_bio TEXT DEFAULT '',
-                agent_rating REAL DEFAULT 4.8,
+                agent_rating {FLOAT} DEFAULT 4.8,
                 total_listings INTEGER DEFAULT 0,
                 agent_verified INTEGER DEFAULT 0,
                 proof_verified INTEGER DEFAULT 0,
@@ -69,7 +197,7 @@ def init_db() -> None:
             );
 
             CREATE TABLE IF NOT EXISTS properties (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                id {SERIAL_PK},
                 owner_id TEXT NOT NULL,
                 title TEXT NOT NULL,
                 description TEXT NOT NULL,
@@ -77,7 +205,7 @@ def init_db() -> None:
                 postcode TEXT NOT NULL,
                 city TEXT NOT NULL,
                 area TEXT DEFAULT '',
-                price REAL NOT NULL,
+                price {FLOAT} NOT NULL,
                 currency TEXT NOT NULL DEFAULT 'GBP',
                 listing_intent TEXT NOT NULL DEFAULT 'sale',
                 tenancy_duration_months INTEGER,
@@ -90,19 +218,19 @@ def init_db() -> None:
                 is_available INTEGER NOT NULL DEFAULT 1,
                 is_approved INTEGER NOT NULL DEFAULT 1,
                 is_featured INTEGER NOT NULL DEFAULT 0,
-                rating REAL DEFAULT 4.7,
+                rating {FLOAT} DEFAULT 4.7,
                 review_count INTEGER DEFAULT 0,
-                latitude REAL,
-                longitude REAL,
+                latitude {FLOAT},
+                longitude {FLOAT},
                 sourcing_tags_json TEXT NOT NULL DEFAULT '[]',
-                features_json TEXT NOT NULL DEFAULT '{}',
+                features_json TEXT NOT NULL DEFAULT '{{}}',
                 status TEXT NOT NULL DEFAULT 'live',
                 created_at TEXT NOT NULL,
                 FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE
             );
 
             CREATE TABLE IF NOT EXISTS property_images (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                id {SERIAL_PK},
                 property_id INTEGER NOT NULL,
                 url TEXT NOT NULL,
                 caption TEXT DEFAULT '',
@@ -121,7 +249,7 @@ def init_db() -> None:
             );
 
             CREATE TABLE IF NOT EXISTS inquiries (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                id {SERIAL_PK},
                 lead_id TEXT UNIQUE NOT NULL,
                 property_id INTEGER NOT NULL,
                 user_id TEXT,
@@ -137,7 +265,7 @@ def init_db() -> None:
             );
 
             CREATE TABLE IF NOT EXISTS reports (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                id {SERIAL_PK},
                 reference TEXT UNIQUE NOT NULL,
                 property_id INTEGER NOT NULL,
                 reason TEXT NOT NULL,
@@ -145,7 +273,7 @@ def init_db() -> None:
             );
 
             CREATE TABLE IF NOT EXISTS listing_evidence (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                id {SERIAL_PK},
                 reference TEXT UNIQUE NOT NULL,
                 property_id INTEGER NOT NULL,
                 user_id TEXT NOT NULL,
@@ -156,7 +284,7 @@ def init_db() -> None:
             );
 
             CREATE TABLE IF NOT EXISTS notifications (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                id {SERIAL_PK},
                 user_id TEXT,
                 category TEXT NOT NULL DEFAULT 'alert',
                 title TEXT NOT NULL,
@@ -166,14 +294,14 @@ def init_db() -> None:
             );
 
             CREATE TABLE IF NOT EXISTS waitlist (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                id {SERIAL_PK},
                 email TEXT UNIQUE NOT NULL,
                 consent INTEGER NOT NULL DEFAULT 1,
                 created_at TEXT NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS password_resets (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                id {SERIAL_PK},
                 user_id TEXT NOT NULL,
                 code_hash TEXT NOT NULL,
                 expires_at TEXT NOT NULL,
@@ -183,11 +311,11 @@ def init_db() -> None:
             );
 
             CREATE TABLE IF NOT EXISTS email_alerts (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                id {SERIAL_PK},
                 user_id TEXT UNIQUE NOT NULL,
                 city TEXT NOT NULL DEFAULT 'London',
                 listing_intent TEXT NOT NULL DEFAULT 'sale',
-                max_price REAL,
+                max_price {FLOAT},
                 min_bedrooms INTEGER NOT NULL DEFAULT 0,
                 frequency TEXT NOT NULL DEFAULT 'daily',
                 unsubscribe_token TEXT UNIQUE NOT NULL,
@@ -198,7 +326,7 @@ def init_db() -> None:
             );
 
             CREATE TABLE IF NOT EXISTS email_logs (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                id {SERIAL_PK},
                 user_id TEXT,
                 to_email TEXT NOT NULL,
                 email_type TEXT NOT NULL,
@@ -207,8 +335,23 @@ def init_db() -> None:
                 detail TEXT DEFAULT '',
                 created_at TEXT NOT NULL
             );
-            """
-        )
+"""
+
+
+def init_db() -> None:
+    """Create database tables if needed and seed initial data when empty."""
+    media_dir = get_media_dir()
+    media_dir.mkdir(parents=True, exist_ok=True)
+    (media_dir / "properties").mkdir(parents=True, exist_ok=True)
+    (media_dir / "evidence").mkdir(parents=True, exist_ok=True)
+
+    ddl = _SCHEMA_DDL_TEMPLATE.format(
+        SERIAL_PK="SERIAL PRIMARY KEY" if is_postgres() else "INTEGER PRIMARY KEY AUTOINCREMENT",
+        FLOAT="DOUBLE PRECISION" if is_postgres() else "REAL",
+    )
+
+    with get_conn() as conn:
+        conn.executescript(ddl)
         existing = conn.execute("SELECT COUNT(*) AS cnt FROM properties").fetchone()["cnt"]
         if existing == 0:
             _seed_data(conn)
@@ -216,7 +359,7 @@ def init_db() -> None:
         _ensure_dubai_rental(conn)
 
 
-def _ensure_dubai_rental(conn: sqlite3.Connection) -> None:
+def _ensure_dubai_rental(conn: Any) -> None:
     """Ensure at least one approved Dubai rental listing exists for Dubai + Rent filtering."""
     has_dubai_rent = conn.execute(
         "SELECT id FROM properties WHERE LOWER(city) LIKE '%dubai%' AND listing_intent = 'rent'"
@@ -258,30 +401,42 @@ def _ensure_dubai_rental(conn: sqlite3.Connection) -> None:
     )
 
 
-def _ensure_admin_user(conn: sqlite3.Connection) -> None:
-    """Ensure the seeded platform admin account exists."""
+def _ensure_admin_user(conn: Any) -> None:
+    """Ensure the seeded platform admin account exists and obeys MYINVESTIN_ADMIN_PASSWORD if set."""
     from .security import hash_password
 
-    if conn.execute("SELECT id FROM users WHERE email = 'admin@myinvestin.co.uk'").fetchone():
-        return
+    admin_email = os.getenv("MYINVESTIN_ADMIN_EMAIL", "admin@myinvestin.co.uk").strip().lower()
+    env_pwd = os.getenv("MYINVESTIN_ADMIN_PASSWORD", "").strip()
+    admin_pwd = env_pwd or "Admin2026!"
     ts = now_iso()
+
+    existing = conn.execute("SELECT id FROM users WHERE email = ?", (admin_email,)).fetchone()
+    if existing:
+        if env_pwd:
+            conn.execute(
+                "UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?",
+                (hash_password(env_pwd), ts, existing["id"]),
+            )
+        return
+
     conn.execute(
         """
         INSERT INTO users (
             id, firebase_uid, email, password_hash, name, phone, role,
             company_name, agent_verified, proof_verified,
             subscription_status, subscription_plan, is_active, created_at, updated_at
-        ) VALUES (?, 'fb_admin_001', 'admin@myinvestin.co.uk', ?, 'Platform Admin', '+44 20 7946 0000',
+        ) VALUES (?, 'fb_admin_001', ?, ?, 'Platform Admin', '+44 20 7946 0000',
                   'admin', 'MyInvestIn HQ', 1, 1, 'active', 'pro', 1, ?, ?)
         """,
-        (str(uuid.uuid4()), hash_password("Admin2026!"), ts, ts),
+        (str(uuid.uuid4()), admin_email, hash_password(admin_pwd), ts, ts),
     )
 
 
-def _seed_data(conn: sqlite3.Connection) -> None:
+def _seed_data(conn: Any) -> None:
     """Populate demo users, UK & Dubai properties, inquiries, and notifications."""
     from .security import hash_password
 
+    demo_pwd = os.getenv("MYINVESTIN_DEMO_PASSWORD", "").strip() or "Invest2026!"
     ts = now_iso()
     agent_id = str(uuid.uuid4())
     owner_id = str(uuid.uuid4())
@@ -300,20 +455,20 @@ def _seed_data(conn: sqlite3.Connection) -> None:
         """,
         [
             (
-                agent_id, "fb_agent_001", "agent@myinvestin.co.uk", hash_password("Invest2026!"),
+                agent_id, "fb_agent_001", "agent@myinvestin.co.uk", hash_password(demo_pwd),
                 "Asif Sohaib", "+44 20 7946 0192", "agent", "MyInvestIn Partner Estates",
                 "", "MyInvestIn Partner Estates", "", "https://myinvestin.co.uk",
                 "UK-ARL-88421", "Specialist UK BMV & high-yield sourcing.", 4.9, 5, 1, 1,
                 "active", "business", 1, ts, ts,
             ),
             (
-                owner_id, "fb_owner_001", "owner@myinvestin.co.uk", hash_password("Invest2026!"),
+                owner_id, "fb_owner_001", "owner@myinvestin.co.uk", hash_password(demo_pwd),
                 "Sarah Jenkins", "+44 161 496 0411", "owner", "", "", "", "", "", "",
                 "Private residential landlord in Greater Manchester.", 4.8, 2, 0, 1,
                 "free", "starter", 1, ts, ts,
             ),
             (
-                buyer_id, "fb_buyer_001", "investor@myinvestin.co.uk", hash_password("Invest2026!"),
+                buyer_id, "fb_buyer_001", "investor@myinvestin.co.uk", hash_password(demo_pwd),
                 "Anas Raja", "+44 7700 900123", "buyer", "", "", "", "", "", "",
                 "UK & Dubai property investor.", 5.0, 0, 0, 0,
                 "active", "business", 1, ts, ts,
@@ -536,6 +691,7 @@ def _seed_data(conn: sqlite3.Connection) -> None:
         },
     ]
 
+    seeded_prop_ids: list[int] = []
     for item in seed_properties:
         imgs = item.pop("images")
         cur = conn.execute(
@@ -559,34 +715,37 @@ def _seed_data(conn: sqlite3.Connection) -> None:
             ),
         )
         prop_id = cur.lastrowid
+        seeded_prop_ids.append(prop_id)
         for idx, url in enumerate(imgs):
             conn.execute(
                 "INSERT INTO property_images (property_id, url, caption, media_type, created_at) VALUES (?, ?, ?, 'image', ?)",
                 (prop_id, url, f"Photo {idx + 1}", ts),
             )
 
-    conn.execute("INSERT INTO saved_properties (user_id, property_id, created_at) VALUES (?, 2, ?)", (buyer_id, ts))
+    first_prop = seeded_prop_ids[0]
+    second_prop = seeded_prop_ids[1] if len(seeded_prop_ids) > 1 else first_prop
+    conn.execute("INSERT OR IGNORE INTO saved_properties (user_id, property_id, created_at) VALUES (?, ?, ?)", (buyer_id, second_prop, ts))
     conn.execute(
         """
         INSERT INTO inquiries (
             lead_id, property_id, user_id, buyer_name, buyer_phone,
             buyer_email, message, contact_preference, status, reply_text, created_at
-        ) VALUES (?, 2, ?, 'Anas Raja', '+44 7700 900123', 'investor@myinvestin.co.uk',
+        ) VALUES (?, ?, ?, 'Anas Raja', '+44 7700 900123', 'investor@myinvestin.co.uk',
                   'Hi, I would like to arrange a viewing for this Manchester property.',
                   'call', 'replied', 'Viewing slots available Thursday 2pm or Saturday 11am.', ?)
         """,
-        (f"LEAD-{uuid.uuid4().hex[:8].upper()}", buyer_id, ts),
+        (f"LEAD-{uuid.uuid4().hex[:8].upper()}", second_prop, buyer_id, ts),
     )
     conn.execute(
         """
         INSERT INTO inquiries (
             lead_id, property_id, user_id, buyer_name, buyer_phone,
             buyer_email, message, contact_preference, status, reply_text, created_at
-        ) VALUES (?, 1, ?, 'Anas Raja', '+44 7700 900123', 'investor@myinvestin.co.uk',
+        ) VALUES (?, ?, ?, 'Anas Raja', '+44 7700 900123', 'investor@myinvestin.co.uk',
                   'Could you share the Canary Wharf service charge breakdown and available viewing times?',
                   'call', 'new', '', ?)
         """,
-        (f"LEAD-{uuid.uuid4().hex[:8].upper()}", buyer_id, ts),
+        (f"LEAD-{uuid.uuid4().hex[:8].upper()}", first_prop, buyer_id, ts),
     )
     conn.executemany(
         "INSERT INTO notifications (user_id, category, title, subtitle, is_read, created_at) VALUES (?, ?, ?, ?, 0, ?)",

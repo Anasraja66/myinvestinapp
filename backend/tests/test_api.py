@@ -330,3 +330,31 @@ def test_login_email_logs_and_daily_property_alerts(client: TestClient):
     assert "daily_digest" in types
 
 
+def test_postgres_sql_translator_and_compat_row(monkeypatch):
+    from app.core.config import get_database_url, is_postgres
+    from app.core.database import _CompatRow, _translate_sqlite_to_pg
+
+    monkeypatch.setenv("DATABASE_URL", "postgres://u:p@db.example.com:5432/myinvestin")
+    assert get_database_url() == "postgresql://u:p@db.example.com:5432/myinvestin"
+    assert is_postgres() is True
+
+    pg_sql, wants_id = _translate_sqlite_to_pg(
+        "INSERT INTO properties (owner_id, title) VALUES (?, '?literal')"
+    )
+    assert wants_id is True
+    assert "%s" in pg_sql and "'?literal'" in pg_sql
+    assert pg_sql.endswith("RETURNING id")
+
+    ig_sql, ig_wants_id = _translate_sqlite_to_pg(
+        "INSERT OR IGNORE INTO saved_properties (user_id, property_id) VALUES (?, ?)"
+    )
+    assert ig_wants_id is False
+    assert "ON CONFLICT DO NOTHING" in ig_sql
+    assert "INSERT OR IGNORE" not in ig_sql
+
+    row = _CompatRow({"cnt": 7, "city": "London"})
+    assert row["cnt"] == 7
+    assert row[0] == 7
+    assert dict(row)["city"] == "London"
+
+

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import html as html_lib
 import re
-from typing import Any
+from typing import Any, Optional
 
+import httpx
 from fastapi import APIRouter, Query
 
 from ..core.database import get_conn, now_iso
@@ -25,13 +27,40 @@ def lookup_postcode(postcode: str = Query(..., min_length=2)) -> dict[str, Any]:
     }
 
 
+def _extract_url_metadata(raw_url: str) -> tuple[Optional[str], Optional[str], Optional[int]]:
+    """Fetch public HTML title/postcode/price hints when a listing URL is pasted."""
+    if not raw_url.lower().startswith(("http://", "https://")):
+        return None, None, None
+    try:
+        res = httpx.get(
+            raw_url,
+            headers={"User-Agent": "MyInvestIn/1.0 (+https://myinvestin.co.uk)"},
+            follow_redirects=True,
+            timeout=3.0,
+        )
+        if res.status_code != 200 or not res.text:
+            return None, None, None
+        snippet = html_lib.unescape(res.text[:50000])
+        title_m = re.search(r"<title[^>]*>(.*?)</title>", snippet, re.IGNORECASE | re.DOTALL)
+        page_title = re.sub(r"\s+", " ", title_m.group(1)).strip()[:120] if title_m else None
+        pc_m = re.search(r"\b([A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2})\b", snippet.upper())
+        price_m = re.search(r"£\s*([\d,]{5,10})", snippet)
+        parsed_price = int(price_m.group(1).replace(",", "")) if price_m else None
+        return page_title, (pc_m.group(1) if pc_m else None), parsed_price
+    except Exception:
+        return None, None, None
+
+
 @router.post("/analyze-link")
 def analyze_link(payload: AnalyzeLinkRequest) -> dict[str, Any]:
     raw = payload.url.strip()
+    page_title, url_postcode, url_price = _extract_url_metadata(raw)
     pc_match = re.search(r"\b([A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2})\b", raw.upper())
-    postcode = pc_match.group(1) if pc_match else "M14 5TQ"
+    postcode = (pc_match.group(1) if pc_match else url_postcode) or "M14 5TQ"
     compact = postcode.replace(" ", "")
     _, _, city, est_val, yield_pct = lookup_postcode_meta(postcode, raw)
+    if url_price and url_price >= 40000:
+        est_val = url_price
 
     with get_conn() as conn:
         matched_rows = conn.execute(
@@ -43,7 +72,7 @@ def analyze_link(payload: AnalyzeLinkRequest) -> dict[str, Any]:
     return {
         "query": raw,
         "postcode": postcode,
-        "address": f"Sample Area Report — {city} ({postcode})",
+        "address": page_title or f"Area Report — {city} ({postcode})",
         "property_type": "Semi-Detached" if city == "Manchester" else "Apartment",
         "council_tax_band": "C" if city != "London" else "E",
         "epc_rating": "C" if city == "Manchester" else "B",

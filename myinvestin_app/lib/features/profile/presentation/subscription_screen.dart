@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 import '../../../app/app_state.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../auth/presentation/auth_screen.dart';
@@ -263,9 +264,17 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
     try {
       final url = await widget.appState.api.createStripeCheckout(plan.id);
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Checkout ready: $url')),
-      );
+      if (url.startsWith('http')) {
+        await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication);
+      } else {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Billing checkout is not configured yet (add STRIPE_SECRET_KEY or Store IAP).',
+            ),
+          ),
+        );
+      }
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context)

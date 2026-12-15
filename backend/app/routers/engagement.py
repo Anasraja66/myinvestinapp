@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import os
 import uuid
 from typing import Any, Optional
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import HTMLResponse
 
@@ -275,8 +277,43 @@ def stripe_checkout(
     current_user: dict[str, Any] = Depends(get_current_user),
 ) -> dict[str, Any]:
     plan = next((p for p in SUBSCRIPTION_PLANS if p["id"] == payload.plan_id), SUBSCRIPTION_PLANS[1])
+    stripe_key = os.getenv("STRIPE_SECRET_KEY", "").strip()
+    app_url = os.getenv("APP_PUBLIC_URL", "https://myinvestin.co.uk").rstrip("/")
+
+    if stripe_key:
+        try:
+            res = httpx.post(
+                "https://api.stripe.com/v1/checkout/sessions",
+                auth=(stripe_key, ""),
+                data={
+                    "mode": "subscription",
+                    "customer_email": current_user["email"],
+                    "success_url": f"{app_url}/?checkout=success&plan={plan['id']}",
+                    "cancel_url": f"{app_url}/?checkout=cancelled",
+                    "line_items[0][price_data][currency]": plan["currency"],
+                    "line_items[0][price_data][unit_amount]": str(plan["amount"]),
+                    "line_items[0][price_data][recurring][interval]": plan["interval"],
+                    "line_items[0][price_data][product_data][name]": f"MyInvestIn {plan['name']}",
+                    "line_items[0][quantity]": "1",
+                    "metadata[user_id]": current_user["id"],
+                    "metadata[plan_id]": plan["id"],
+                },
+                timeout=12.0,
+            )
+            if res.status_code in {200, 201}:
+                session = res.json()
+                return {
+                    "live": True,
+                    "checkout_url": session.get("url", ""),
+                    "plan": plan,
+                }
+        except Exception:
+            pass
+
     return {
-        "checkout_url": f"https://checkout.stripe.com/pay/demo_{plan['id']}_{current_user['id'][:8]}",
+        "live": False,
+        "checkout_url": "",
+        "message": "Live billing requires STRIPE_SECRET_KEY on backend or Google Play / Apple IAP.",
         "plan": plan,
     }
 

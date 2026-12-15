@@ -20,6 +20,19 @@ def get_db_path() -> Path:
     return Path(env_path) if env_path else DEFAULT_DB_PATH
 
 
+def get_database_url() -> str:
+    """Return normalized PostgreSQL connection string if configured, else empty string."""
+    raw = os.getenv("DATABASE_URL", "").strip()
+    if raw.startswith("postgres://"):
+        return "postgresql://" + raw[len("postgres://") :]
+    return raw
+
+
+def is_postgres() -> bool:
+    """Return True when DATABASE_URL points to PostgreSQL."""
+    return get_database_url().startswith("postgresql://")
+
+
 def get_media_dir() -> Path:
     """Return configured persistent directory for uploaded photos and KYC evidence."""
     env_path = os.getenv("MYINVESTIN_MEDIA_DIR")

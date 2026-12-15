@@ -89,7 +89,7 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                 icon: Icons.admin_panel_settings_outlined,
                 title: 'Admin Credentials Required',
                 subtitle:
-                    'Sign in with admin@myinvestin.co.uk / Admin2026! or open the Web Admin Portal ($adminWebUrl).',
+                    'Sign in with an administrator account or open the Web Admin Portal ($adminWebUrl).',
                 actionLabel: 'Sign In as Admin',
                 onAction: () => Navigator.push(
                   context,

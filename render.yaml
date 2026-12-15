@@ -1,3 +1,9 @@
+databases:
+  - name: myinvestin-db
+    databaseName: myinvestin
+    user: myinvestin
+    plan: basic-256mb
+
 services:
   - type: web
     name: myinvestin-api
@@ -7,10 +13,14 @@ services:
     plan: starter
     healthCheckPath: /api/health
     envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: myinvestin-db
+          property: connectionString
       - key: MYINVESTIN_JWT_SECRET
         generateValue: true
-      - key: MYINVESTIN_DB_PATH
-        value: /var/data/myinvestin.db
+      - key: MYINVESTIN_ADMIN_PASSWORD
+        generateValue: true
       - key: MYINVESTIN_MEDIA_DIR
         value: /var/data/media
     disk:

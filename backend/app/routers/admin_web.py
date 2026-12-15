@@ -58,8 +58,8 @@ ADMIN_HTML = """<!DOCTYPE html>
     <div id="loginBox" class="card" style="max-width:420px;margin:40px auto;">
       <h2 style="margin-top:0;">Admin Sign In</h2>
       <p style="font-size:13px;color:#64748b;">Sign in with staff admin credentials to approve listings, verify agents &amp; review reports.</p>
-      <input id="email" value="admin@myinvestin.co.uk" placeholder="Admin email" />
-      <input id="pass" type="password" value="Admin2026!" placeholder="Password" />
+      <input id="email" placeholder="Admin email" />
+      <input id="pass" type="password" placeholder="Password" />
       <button class="btn" style="width:100%;" onclick="login()">Sign In to Admin Dashboard</button>
       <p id="err" style="color:#b42318;font-size:13px;margin-top:10px;"></p>
     </div>

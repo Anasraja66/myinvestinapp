@@ -113,7 +113,7 @@ class _AgentHubScreenState extends State<AgentHubScreen> {
                 icon: Icons.badge_outlined,
                 title: 'Sign in as an Agent or Owner',
                 subtitle:
-                    'Use Demo Agent (agent@myinvestin.co.uk / Invest2026!) on the login screen to preview the Agent CRM.',
+                    'Sign in with your Estate Agent or Owner account to manage property listings, KYC verification docs, and buyer enquiries.',
                 actionLabel: 'Go to Sign In',
                 onAction: () => Navigator.push(
                   context,

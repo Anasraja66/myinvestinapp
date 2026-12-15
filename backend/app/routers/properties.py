@@ -182,7 +182,7 @@ def delete_property(
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not property owner")
         conn.execute("DELETE FROM properties WHERE id = ?", (property_id,))
         conn.execute(
-            "UPDATE users SET total_listings = MAX(0, total_listings - 1), updated_at = ? WHERE id = ?",
+            "UPDATE users SET total_listings = CASE WHEN total_listings > 0 THEN total_listings - 1 ELSE 0 END, updated_at = ? WHERE id = ?",
             (now_iso(), row["owner_id"]),
         )
 
