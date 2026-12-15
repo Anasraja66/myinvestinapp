@@ -71,6 +71,7 @@ ADMIN_HTML = """<!DOCTYPE html>
         <button class="tab" onclick="showTab('users', this)">Agents &amp; Users</button>
         <button class="tab" onclick="showTab('evidence', this)">Verification Docs</button>
         <button class="tab" onclick="showTab('reports', this)">Listing Reports</button>
+        <button class="tab" onclick="showTab('emails', this)">Email Alerts &amp; Logs</button>
       </div>
       <div class="card" id="tabBody"></div>
     </div>
@@ -173,12 +174,26 @@ ADMIN_HTML = """<!DOCTYPE html>
         box.innerHTML = docs.length ? `<table><thead><tr><th>Ref</th><th>Property</th><th>Submitted By</th><th>File</th></tr></thead><tbody>
           ${docs.map(d => `<tr><td><b>${d.reference}</b></td><td>${d.property_title || '#' + d.property_id}</td><td>${d.user_email || d.user_id}</td><td>${d.filename}</td></tr>`).join('')}
         </tbody></table>` : '<p style="color:#64748b;">No ownership / authority-to-act documents uploaded yet.</p>';
-      } else {
+      } else if (currentTab === 'reports') {
         const rpts = await api('/api/admin/reports');
         box.innerHTML = rpts.length ? `<table><thead><tr><th>Ref</th><th>Property</th><th>Reason</th><th>Date</th></tr></thead><tbody>
           ${rpts.map(r => `<tr><td><b>${r.reference}</b></td><td>${r.property_title || '#' + r.property_id}</td><td>${r.reason}</td><td>${r.created_at}</td></tr>`).join('')}
         </tbody></table>` : '<p style="color:#64748b;">No open listing reports.</p>';
+      } else {
+        const logs = await api('/api/admin/email-logs');
+        box.innerHTML = `<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;flex-wrap:wrap;gap:10px;">
+          <div style="font-size:13px;color:#64748b;">Recent login notifications, welcome emails &amp; daily property alerts</div>
+          <button class="btn" onclick="triggerDigests()">Send Daily Property Emails Now</button>
+        </div>` + (logs.length ? `<table><thead><tr><th>Recipient</th><th>Type</th><th>Subject</th><th>Status</th><th>Time</th></tr></thead><tbody>
+          ${logs.map(l => `<tr><td>${l.to_email}</td><td>${l.email_type}</td><td>${l.subject}</td><td><span class="pill ${l.status === 'sent' ? 'pill-ok' : 'pill-warn'}">${l.status}</span></td><td style="font-size:11px;color:#64748b;">${l.created_at}</td></tr>`).join('')}
+        </tbody></table>` : '<p style="color:#64748b;">No emails logged yet.</p>');
       }
+    }
+
+    async function triggerDigests() {
+      const res = await api('/api/admin/alerts/send-digests', { method: 'POST' });
+      alert(`Digests processed: ${res.processed} | Sent: ${res.sent} | No SMTP config: ${res.skipped_no_smtp}`);
+      await renderTab();
     }
 
     async function toggleProp(id, approve) {

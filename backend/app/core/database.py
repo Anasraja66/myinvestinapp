@@ -181,6 +181,32 @@ def init_db() -> None:
                 created_at TEXT NOT NULL,
                 FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
             );
+
+            CREATE TABLE IF NOT EXISTS email_alerts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id TEXT UNIQUE NOT NULL,
+                city TEXT NOT NULL DEFAULT 'London',
+                listing_intent TEXT NOT NULL DEFAULT 'sale',
+                max_price REAL,
+                min_bedrooms INTEGER NOT NULL DEFAULT 0,
+                frequency TEXT NOT NULL DEFAULT 'daily',
+                unsubscribe_token TEXT UNIQUE NOT NULL,
+                last_sent_at TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS email_logs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id TEXT,
+                to_email TEXT NOT NULL,
+                email_type TEXT NOT NULL,
+                subject TEXT NOT NULL,
+                status TEXT NOT NULL,
+                detail TEXT DEFAULT '',
+                created_at TEXT NOT NULL
+            );
             """
         )
         existing = conn.execute("SELECT COUNT(*) AS cnt FROM properties").fetchone()["cnt"]

@@ -5,7 +5,8 @@ from __future__ import annotations
 import uuid
 from typing import Any, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi.responses import HTMLResponse
 
 from pydantic import BaseModel, Field
 
@@ -18,6 +19,11 @@ from ..schemas.engagement import (
     SavePropertyRequest,
     StripeCheckoutRequest,
     WaitlistRequest,
+)
+from ..services.email_service import (
+    _matching_properties_for_alert,
+    ensure_user_alert_pref,
+    send_property_digest_for_user,
 )
 from ..services.serializers import serialize_property
 
@@ -296,3 +302,107 @@ def join_waitlist(payload: WaitlistRequest) -> dict[str, Any]:
             (payload.email.strip().lower(), 1 if payload.consent else 0, now_iso()),
         )
     return {"success": True}
+
+
+class EmailAlertUpdateRequest(BaseModel):
+    city: str = Field(default="London", min_length=1, max_length=80)
+    listing_intent: str = Field(default="sale", pattern="^(sale|rent|all)$")
+    max_price: Optional[float] = Field(default=None, ge=0)
+    min_bedrooms: int = Field(default=0, ge=0, le=15)
+    frequency: str = Field(default="daily", pattern="^(daily|off)$")
+
+
+@router.get("/alerts/preferences")
+def get_alert_preferences(current_user: dict[str, Any] = Depends(get_current_user)) -> dict[str, Any]:
+    with get_conn() as conn:
+        pref = ensure_user_alert_pref(conn, current_user["id"])
+    return {
+        "city": pref["city"],
+        "listing_intent": pref["listing_intent"],
+        "max_price": pref["max_price"],
+        "min_bedrooms": pref["min_bedrooms"],
+        "frequency": pref["frequency"],
+        "email": current_user["email"],
+        "last_sent_at": pref.get("last_sent_at"),
+    }
+
+
+@router.put("/alerts/preferences")
+def update_alert_preferences(
+    payload: EmailAlertUpdateRequest,
+    current_user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    with get_conn() as conn:
+        ensure_user_alert_pref(conn, current_user["id"])
+        conn.execute(
+            """
+            UPDATE email_alerts
+            SET city = ?, listing_intent = ?, max_price = ?, min_bedrooms = ?, frequency = ?, updated_at = ?
+            WHERE user_id = ?
+            """,
+            (
+                payload.city.strip(),
+                payload.listing_intent,
+                payload.max_price,
+                payload.min_bedrooms,
+                payload.frequency,
+                now_iso(),
+                current_user["id"],
+            ),
+        )
+        pref = dict(
+            conn.execute("SELECT * FROM email_alerts WHERE user_id = ?", (current_user["id"],)).fetchone()
+        )
+    return {
+        "city": pref["city"],
+        "listing_intent": pref["listing_intent"],
+        "max_price": pref["max_price"],
+        "min_bedrooms": pref["min_bedrooms"],
+        "frequency": pref["frequency"],
+        "email": current_user["email"],
+        "last_sent_at": pref.get("last_sent_at"),
+    }
+
+
+@router.post("/alerts/send-test")
+def send_test_property_alert(
+    request: Request,
+    current_user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    with get_conn() as conn:
+        alert = ensure_user_alert_pref(conn, current_user["id"])
+        props = _matching_properties_for_alert(conn, alert, limit=5)
+    if not props:
+        return {"sent": False, "status": "no_matches", "matched_count": 0, "to_email": current_user["email"]}
+
+    base_url = str(request.base_url).rstrip("/")
+    ok, status_str = send_property_digest_for_user(current_user, alert, props, base_api_url=base_url)
+    return {
+        "sent": ok,
+        "status": status_str,
+        "matched_count": len(props),
+        "to_email": current_user["email"],
+    }
+
+
+@router.get("/alerts/unsubscribe", response_class=HTMLResponse)
+def unsubscribe_alerts(token: str = Query(..., min_length=8)) -> HTMLResponse:
+    with get_conn() as conn:
+        row = conn.execute("SELECT id FROM email_alerts WHERE unsubscribe_token = ?", (token,)).fetchone()
+        if row:
+            conn.execute(
+                "UPDATE email_alerts SET frequency = 'off', updated_at = ? WHERE id = ?",
+                (now_iso(), row["id"]),
+            )
+    return HTMLResponse(
+        """<!DOCTYPE html>
+<html lang="en">
+<head><meta charset="UTF-8"><title>MyInvestIn Email Preferences</title></head>
+<body style="font-family:system-ui,sans-serif;background:#f8fafc;padding:40px;text-align:center;color:#0f172a;">
+  <div style="max-width:460px;margin:0 auto;background:#fff;padding:28px;border-radius:14px;border:1px solid #e2e8f0;">
+    <h2 style="color:#08788a;margin-top:0;">Daily property alerts paused</h2>
+    <p style="color:#475569;">You have been unsubscribed from MyInvestIn daily property alert emails. You can re-enable them anytime inside the app under Profile &rarr; Daily Property Emails.</p>
+  </div>
+</body>
+</html>"""
+    )

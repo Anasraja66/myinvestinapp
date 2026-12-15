@@ -526,4 +526,48 @@ class ApiClient {
         .timeout(const Duration(seconds: 10));
     _decode(res);
   }
+
+  Future<Map<String, dynamic>> fetchAlertPreferences() async {
+    final res = await http
+        .get(_uri('/api/alerts/preferences'), headers: _headers())
+        .timeout(const Duration(seconds: 10));
+    return _decode(res) as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> updateAlertPreferences({
+    required String city,
+    required String listingIntent,
+    double? maxPrice,
+    required int minBedrooms,
+    required String frequency,
+  }) async {
+    final res = await http
+        .put(
+          _uri('/api/alerts/preferences'),
+          headers: _headers(),
+          body: jsonEncode({
+            'city': city,
+            'listing_intent': listingIntent,
+            'max_price': maxPrice,
+            'min_bedrooms': minBedrooms,
+            'frequency': frequency,
+          }),
+        )
+        .timeout(const Duration(seconds: 10));
+    return _decode(res) as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> sendTestPropertyAlert() async {
+    final res = await http
+        .post(_uri('/api/alerts/send-test'), headers: _headers())
+        .timeout(const Duration(seconds: 15));
+    return _decode(res) as Map<String, dynamic>;
+  }
+
+  Future<Map<String, dynamic>> triggerAdminDailyDigests() async {
+    final res = await http
+        .post(_uri('/api/admin/alerts/send-digests'), headers: _headers())
+        .timeout(const Duration(seconds: 25));
+    return _decode(res) as Map<String, dynamic>;
+  }
 }

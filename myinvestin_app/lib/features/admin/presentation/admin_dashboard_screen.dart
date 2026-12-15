@@ -131,6 +131,29 @@ class _AdminDashboardScreenState extends State<AdminDashboardScreen> {
                       '${_overview['total_inquiries'] ?? 0}'),
                 ],
               ),
+              const SizedBox(height: 14),
+              OutlinedButton.icon(
+                onPressed: () async {
+                  try {
+                    final res = await widget.appState.api
+                        .triggerAdminDailyDigests();
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          'Daily digests — Processed: ${res['processed']}, Sent: ${res['sent']}, No SMTP: ${res['skipped_no_smtp']}',
+                        ),
+                      ),
+                    );
+                  } catch (e) {
+                    if (!context.mounted) return;
+                    ScaffoldMessenger.of(context)
+                        .showSnackBar(SnackBar(content: Text(e.toString())));
+                  }
+                },
+                icon: const Icon(Icons.mark_email_read_outlined),
+                label: const Text('Send Daily Property Alert Emails'),
+              ),
               const SizedBox(height: 20),
               const Text(
                 'Property Approvals',

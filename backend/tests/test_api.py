@@ -15,6 +15,7 @@ def client(tmp_path: Path):
     media_dir = tmp_path / "media"
     os.environ["MYINVESTIN_DB_PATH"] = str(db_file)
     os.environ["MYINVESTIN_MEDIA_DIR"] = str(media_dir)
+    os.environ["MYINVESTIN_ENABLE_SCHEDULER"] = "0"
     from app.core.database import init_db
     from app.main import app
 
@@ -288,5 +289,44 @@ def test_property_delete_and_notifications_read(client: TestClient):
     assert deleted.status_code == 200
     assert deleted.json()["deleted"] is True
     assert client.get(f"/api/properties/{prop_id}").status_code == 404
+
+
+def test_login_email_logs_and_daily_property_alerts(client: TestClient):
+    inv = client.post(
+        "/api/auth/login",
+        json={"email": "investor@myinvestin.co.uk", "password": "Invest2026!"},
+    )
+    assert inv.status_code == 200
+    hdr = {"Authorization": f"Bearer {inv.json()['access_token']}"}
+
+    # Alert preference defaults to daily London and can be updated
+    pref = client.get("/api/alerts/preferences", headers=hdr)
+    assert pref.status_code == 200
+    assert pref.json()["frequency"] == "daily"
+
+    upd = client.put(
+        "/api/alerts/preferences",
+        json={"city": "London", "listing_intent": "sale", "min_bedrooms": 1, "frequency": "daily"},
+        headers=hdr,
+    )
+    assert upd.status_code == 200
+    assert upd.json()["city"] == "London"
+
+    sample = client.post("/api/alerts/send-test", headers=hdr)
+    assert sample.status_code == 200
+    assert sample.json()["matched_count"] >= 1
+    assert sample.json()["to_email"] == "investor@myinvestin.co.uk"
+
+    # Admin can inspect email logs (login_alert + daily_digest logged) and trigger digests
+    adm = client.post("/api/auth/login", json={"email": "admin@myinvestin.co.uk", "password": "Admin2026!"}).json()
+    adm_hdr = {"Authorization": f"Bearer {adm['access_token']}"}
+    dig = client.post("/api/admin/alerts/send-digests", headers=adm_hdr)
+    assert dig.status_code == 200
+    assert dig.json()["processed"] >= 1
+
+    logs = client.get("/api/admin/email-logs", headers=adm_hdr).json()
+    types = {item["email_type"] for item in logs}
+    assert "login_alert" in types
+    assert "daily_digest" in types
 
 

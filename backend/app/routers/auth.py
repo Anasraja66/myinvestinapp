@@ -3,16 +3,13 @@
 from __future__ import annotations
 
 import hashlib
-import os
 import secrets
 import shutil
-import smtplib
 import uuid
 from datetime import datetime, timedelta, timezone
-from email.message import EmailMessage
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 
 from ..core.config import get_media_dir
 from ..core.database import get_conn, now_iso
@@ -31,13 +28,19 @@ from ..schemas.auth import (
     ResetPasswordRequest,
     UserUpdateRequest,
 )
+from ..services.email_service import (
+    ensure_user_alert_pref,
+    send_login_alert_email,
+    send_reset_code_email,
+    send_welcome_email,
+)
 from ..services.serializers import safe_user_dict
 
 router = APIRouter(prefix="/api", tags=["Auth & Users"])
 
 
 @router.post("/auth/register", status_code=status.HTTP_201_CREATED)
-def register(payload: RegisterRequest) -> dict[str, Any]:
+def register(payload: RegisterRequest, background_tasks: BackgroundTasks) -> dict[str, Any]:
     email = payload.email.strip().lower()
     ts = now_iso()
     user_id = str(uuid.uuid4())
@@ -68,25 +71,30 @@ def register(payload: RegisterRequest) -> dict[str, Any]:
                 ts,
             ),
         )
+        ensure_user_alert_pref(conn, user_id)
         user_row = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
 
+    background_tasks.add_task(send_welcome_email, user_id, email, payload.name.strip())
     token = create_access_token(user_id, email, payload.role)
     return {"access_token": token, "token_type": "bearer", "user": safe_user_dict(user_row)}
 
 
 @router.post("/auth/login")
-def login(payload: LoginRequest) -> dict[str, Any]:
+def login(payload: LoginRequest, background_tasks: BackgroundTasks) -> dict[str, Any]:
     email = payload.email.strip().lower()
     with get_conn() as conn:
         row = conn.execute(
             "SELECT * FROM users WHERE email = ? AND is_active = 1",
             (email,),
         ).fetchone()
+        if row:
+            ensure_user_alert_pref(conn, row["id"])
     if not row or not verify_password(payload.password, row["password_hash"]):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid email or password",
         )
+    background_tasks.add_task(send_login_alert_email, row["id"], row["email"], row["name"])
     token = create_access_token(row["id"], row["email"], row["role"])
     return {"access_token": token, "token_type": "bearer", "user": safe_user_dict(row)}
 
@@ -121,31 +129,6 @@ def update_user(
 
 def _hash_reset_code(code: str) -> str:
     return hashlib.sha256(code.strip().encode("utf-8")).hexdigest()
-
-
-def _send_reset_email(to_email: str, code: str) -> bool:
-    host = os.getenv("SMTP_HOST", "").strip()
-    if not host:
-        return False
-    port = int(os.getenv("SMTP_PORT", "587"))
-    user = os.getenv("SMTP_USER", "").strip()
-    password = os.getenv("SMTP_PASS", "").strip()
-    sender = os.getenv("SMTP_FROM", user or "noreply@myinvestin.co.uk")
-
-    msg = EmailMessage()
-    msg["Subject"] = "MyInvestIn Password Reset Code"
-    msg["From"] = sender
-    msg["To"] = to_email
-    msg.set_content(
-        f"Your MyInvestIn password reset code is: {code}\n\n"
-        "This code expires in 15 minutes. If you did not request this, please ignore this email."
-    )
-    with smtplib.SMTP(host, port, timeout=10) as smtp:
-        smtp.starttls()
-        if user and password:
-            smtp.login(user, password)
-        smtp.send_message(msg)
-    return True
 
 
 def _perform_account_deletion(user: dict[str, Any]) -> None:
@@ -212,10 +195,7 @@ def forgot_password(payload: ForgotPasswordRequest) -> dict[str, Any]:
                 """,
                 (user["id"], _hash_reset_code(code), expires_at, now_iso()),
             )
-            try:
-                sent_email = _send_reset_email(user["email"], code)
-            except Exception:
-                sent_email = False
+            sent_email, _ = send_reset_code_email(user["id"], user["email"], code)
 
     return {
         "success": True,

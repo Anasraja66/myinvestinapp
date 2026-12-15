@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import asyncio
+import os
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -11,12 +13,36 @@ from fastapi.staticfiles import StaticFiles
 from .core.config import get_media_dir
 from .core.database import init_db
 from .routers import admin, admin_web, ai_finder, auth, engagement, properties
+from .services.email_service import run_daily_digests
+
+
+async def _daily_digest_loop() -> None:
+    """Background loop checking hourly to send daily property alert digests."""
+    while True:
+        try:
+            await asyncio.sleep(3600)
+            await asyncio.to_thread(run_daily_digests, False)
+        except asyncio.CancelledError:
+            break
+        except Exception:
+            pass
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
-    yield
+    task = None
+    if os.getenv("MYINVESTIN_ENABLE_SCHEDULER", "1") == "1":
+        task = asyncio.create_task(_daily_digest_loop())
+    try:
+        yield
+    finally:
+        if task is not None:
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
 
 
 app = FastAPI(

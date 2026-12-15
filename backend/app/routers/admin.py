@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel
 
 from ..core.database import get_conn, now_iso
 from ..core.security import get_current_user
+from ..services.email_service import run_daily_digests
 from ..services.serializers import safe_user_dict, serialize_property
 
 router = APIRouter(prefix="/api/admin", tags=["Admin Dashboard"])
@@ -147,5 +148,23 @@ def admin_list_evidence(_: dict[str, Any] = Depends(require_admin)) -> list[dict
             LEFT JOIN properties p ON p.id = e.property_id
             ORDER BY e.id DESC
             """
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+@router.post("/alerts/send-digests")
+def admin_send_daily_digests(
+    request: Request,
+    _: dict[str, Any] = Depends(require_admin),
+) -> dict[str, int]:
+    """Trigger daily property alert email digests for all opted-in users."""
+    return run_daily_digests(force=True, base_api_url=str(request.base_url).rstrip("/"))
+
+
+@router.get("/email-logs")
+def admin_email_logs(_: dict[str, Any] = Depends(require_admin)) -> list[dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM email_logs ORDER BY id DESC LIMIT 50"
         ).fetchall()
         return [dict(r) for r in rows]

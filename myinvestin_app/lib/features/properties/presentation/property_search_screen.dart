@@ -73,6 +73,37 @@ class _PropertySearchScreenState extends State<PropertySearchScreen> {
     }
   }
 
+  Future<void> _saveSearchAlert() async {
+    if (!widget.appState.isAuthenticated) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+            content: Text('Sign in to receive daily email alerts for this search.')),
+      );
+      return;
+    }
+    final city = _cityCtrl.text.trim().isEmpty
+        ? 'All UK & Dubai'
+        : _cityCtrl.text.trim();
+    try {
+      await widget.appState.api.updateAlertPreferences(
+        city: city,
+        listingIntent: _intent,
+        maxPrice: _maxPrice,
+        minBedrooms: _minBeds,
+        frequency: 'daily',
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Daily email alert saved for $city!')),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(e.toString())));
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
@@ -81,6 +112,12 @@ class _PropertySearchScreenState extends State<PropertySearchScreen> {
           _intent == 'sale' ? 'Properties for sale' : 'Properties to rent',
         ),
         actions: [
+          IconButton(
+            onPressed: _saveSearchAlert,
+            icon: const Icon(Icons.notification_add_outlined,
+                color: AppColors.primary),
+            tooltip: 'Save Daily Email Alert',
+          ),
           IconButton(
             onPressed: () => Navigator.push(
               context,

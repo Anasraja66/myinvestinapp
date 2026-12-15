@@ -8,6 +8,7 @@ import '../../notifications/presentation/notifications_screen.dart';
 import '../../properties/presentation/list_property_screen.dart';
 import '../../properties/presentation/my_listings_screen.dart';
 import 'edit_profile_screen.dart';
+import 'email_alerts_screen.dart';
 import 'guides_screen.dart';
 import 'help_screen.dart';
 import 'legal_screen.dart';
@@ -210,6 +211,16 @@ class ProfileScreen extends StatelessWidget {
               ),
             ),
             badge: unread > 0 ? '$unread' : null,
+          ),
+          _menuTile(
+            Icons.mark_email_read_outlined,
+            'Daily Property Emails',
+            () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => EmailAlertsScreen(appState: appState),
+              ),
+            ),
           ),
           if (appState.isAuthenticated)
             _menuTile(
