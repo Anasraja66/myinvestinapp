@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import uuid
 from pathlib import Path
 from typing import Any, Optional
@@ -166,6 +167,29 @@ def update_property(
             conn.execute(f"UPDATE properties SET {cols} WHERE id = ?", list(updates.values()) + [property_id])
         updated = conn.execute("SELECT * FROM properties WHERE id = ?", (property_id,)).fetchone()
         return serialize_property(conn, updated)
+
+
+@router.delete("/properties/{property_id}")
+def delete_property(
+    property_id: int,
+    current_user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM properties WHERE id = ?", (property_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Property not found")
+        if row["owner_id"] != current_user["id"] and current_user.get("role") != "admin":
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Not property owner")
+        conn.execute("DELETE FROM properties WHERE id = ?", (property_id,))
+        conn.execute(
+            "UPDATE users SET total_listings = MAX(0, total_listings - 1), updated_at = ? WHERE id = ?",
+            (now_iso(), row["owner_id"]),
+        )
+
+    media_dir = get_media_dir()
+    shutil.rmtree(media_dir / "properties" / str(property_id), ignore_errors=True)
+    shutil.rmtree(media_dir / "evidence" / str(property_id), ignore_errors=True)
+    return {"deleted": True, "id": property_id}
 
 
 @router.post("/properties/{property_id}/images")

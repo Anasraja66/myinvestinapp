@@ -268,6 +268,30 @@ class ApiClient {
     );
   }
 
+  Future<PropertyItem> updateProperty(
+    int propertyId,
+    Map<String, dynamic> payload,
+  ) async {
+    final res = await http
+        .put(
+          _uri('/api/properties/$propertyId'),
+          headers: _headers(),
+          body: jsonEncode(payload),
+        )
+        .timeout(const Duration(seconds: 12));
+    return PropertyItem.fromJson(
+      _decode(res) as Map<String, dynamic>,
+      baseUrl: baseUrl,
+    );
+  }
+
+  Future<void> deleteProperty(int propertyId) async {
+    final res = await http
+        .delete(_uri('/api/properties/$propertyId'), headers: _headers())
+        .timeout(const Duration(seconds: 12));
+    _decode(res);
+  }
+
   Future<void> uploadPropertyImages(int propertyId, List<String> filePaths) async {
     if (filePaths.isEmpty) return;
     final req = http.MultipartRequest(
@@ -393,6 +417,20 @@ class ApiClient {
         .whereType<Map<String, dynamic>>()
         .map(AppNotificationItem.fromJson)
         .toList();
+  }
+
+  Future<void> markAllNotificationsRead() async {
+    final res = await http
+        .patch(_uri('/api/notifications/read-all'), headers: _headers())
+        .timeout(const Duration(seconds: 10));
+    _decode(res);
+  }
+
+  Future<void> markNotificationRead(int notifId) async {
+    final res = await http
+        .patch(_uri('/api/notifications/$notifId/read'), headers: _headers())
+        .timeout(const Duration(seconds: 10));
+    _decode(res);
   }
 
   Future<List<SubscriptionPlan>> fetchSubscriptionCatalog() async {

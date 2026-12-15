@@ -231,6 +231,33 @@ def list_notifications(current_user: Optional[dict[str, Any]] = Depends(get_opti
         return [dict(r) for r in rows]
 
 
+@router.patch("/notifications/read-all")
+def mark_all_notifications_read(
+    current_user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE notifications SET is_read = 1 WHERE user_id = ?",
+            (current_user["id"],),
+        )
+    return {"success": True}
+
+
+@router.patch("/notifications/{notif_id}/read")
+def mark_notification_read(
+    notif_id: int,
+    current_user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    with get_conn() as conn:
+        row = conn.execute("SELECT id, user_id FROM notifications WHERE id = ?", (notif_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Notification not found")
+        if row["user_id"] is not None and row["user_id"] != current_user["id"]:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Cannot update another user's notification")
+        conn.execute("UPDATE notifications SET is_read = 1 WHERE id = ?", (notif_id,))
+    return {"success": True, "id": notif_id}
+
+
 @router.get("/stripe/catalog")
 def stripe_catalog() -> list[dict[str, Any]]:
     return SUBSCRIPTION_PLANS

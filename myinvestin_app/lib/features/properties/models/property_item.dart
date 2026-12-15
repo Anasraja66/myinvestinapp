@@ -63,6 +63,7 @@ class PropertyItem {
   final Map<String, dynamic> features;
   final PropertyOwner? owner;
   final bool isApproved;
+  final bool isAvailable;
   final String status;
 
   const PropertyItem({
@@ -89,6 +90,7 @@ class PropertyItem {
     this.features = const {},
     this.owner,
     this.isApproved = true,
+    this.isAvailable = true,
     this.status = 'live',
   });
 
@@ -183,6 +185,7 @@ class PropertyItem {
           ? PropertyOwner.fromJson(json['owner'] as Map<String, dynamic>)
           : null,
       isApproved: json['is_approved'] == true || json['is_approved'] == 1,
+      isAvailable: json['is_available'] != false && json['is_available'] != 0,
       status: '${json['status'] ?? 'live'}',
     );
   }

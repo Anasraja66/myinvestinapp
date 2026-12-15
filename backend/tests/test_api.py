@@ -244,3 +244,49 @@ def test_change_password_and_delete_account(client: TestClient):
     assert client.get("/api/auth/me", headers=headers).status_code == 401
 
 
+def test_property_delete_and_notifications_read(client: TestClient):
+    agent = client.post(
+        "/api/auth/login",
+        json={"email": "agent@myinvestin.co.uk", "password": "Invest2026!"},
+    ).json()
+    hdr = {"Authorization": f"Bearer {agent['access_token']}"}
+
+    created = client.post(
+        "/api/properties",
+        json={
+            "title": "Deletable Investment Flat",
+            "description": "Short-term test listing for edit and delete verification.",
+            "listing_intent": "sale",
+            "type": "Apartment",
+            "price": 195000,
+            "bedrooms": 1,
+            "bathrooms": 1,
+            "address": "22 Market Street",
+            "city": "Leeds",
+            "postcode": "LS1 6DT",
+        },
+        headers=hdr,
+    )
+    assert created.status_code == 201
+    prop_id = created.json()["id"]
+
+    # Create inquiry on own property to generate a user-scoped notification
+    client.post(
+        "/api/inquiries/guest",
+        json={"property_id": prop_id, "buyer_name": "Sara", "buyer_phone": "+447700900321", "message": "Viewing"},
+    )
+    notifs = client.get("/api/notifications", headers=hdr).json()
+    assert len(notifs) >= 1
+
+    mark_all = client.patch("/api/notifications/read-all", headers=hdr)
+    assert mark_all.status_code == 200
+    after = client.get("/api/notifications", headers=hdr).json()
+    assert all(n["is_read"] == 1 for n in after if n["user_id"] == agent["user"]["id"])
+
+    # Owner deletes their listing
+    deleted = client.delete(f"/api/properties/{prop_id}", headers=hdr)
+    assert deleted.status_code == 200
+    assert deleted.json()["deleted"] is True
+    assert client.get(f"/api/properties/{prop_id}").status_code == 404
+
+

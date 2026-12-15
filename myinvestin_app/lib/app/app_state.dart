@@ -97,6 +97,29 @@ class AppState extends ChangeNotifier {
     } catch (_) {}
   }
 
+  Future<void> markAllNotificationsRead() async {
+    notifications =
+        notifications.map((n) => n.copyWith(isRead: true)).toList();
+    notifyListeners();
+    if (isAuthenticated) {
+      try {
+        await api.markAllNotificationsRead();
+      } catch (_) {}
+    }
+  }
+
+  Future<void> markNotificationRead(int notifId) async {
+    notifications = notifications
+        .map((n) => n.id == notifId ? n.copyWith(isRead: true) : n)
+        .toList();
+    notifyListeners();
+    if (isAuthenticated) {
+      try {
+        await api.markNotificationRead(notifId);
+      } catch (_) {}
+    }
+  }
+
   Future<void> login(String email, String password) async {
     final res = await api.login(email: email, password: password);
     api.authToken = res.token;

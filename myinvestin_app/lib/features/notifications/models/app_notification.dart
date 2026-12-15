@@ -25,4 +25,15 @@ class AppNotificationItem {
       createdAt: '${json['created_at'] ?? ''}',
     );
   }
+
+  AppNotificationItem copyWith({bool? isRead}) {
+    return AppNotificationItem(
+      id: id,
+      category: category,
+      title: title,
+      subtitle: subtitle,
+      isRead: isRead ?? this.isRead,
+      createdAt: createdAt,
+    );
+  }
 }

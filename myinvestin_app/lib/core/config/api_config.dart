@@ -3,16 +3,17 @@ import 'package:flutter/foundation.dart';
 class ApiConfig {
   ApiConfig._();
 
-  static const String productionUrl = 'https://myinvestin.co.uk';
+  static const String productionUrl = 'https://myinvestin-api.onrender.com';
 
   /// Optional build-time override:
   /// flutter build apk --dart-define=API_BASE_URL=https://api.yourdomain.com
   static const String envBaseUrl = String.fromEnvironment('API_BASE_URL');
 
-  /// Default base URL: uses --dart-define if set, otherwise 10.0.2.2 on Android emulator
-  /// and 127.0.0.1 on iOS Simulator / Web / Desktop.
+  /// Default base URL: uses --dart-define if set, otherwise production HTTPS
+  /// in mobile release builds and local loopback/emulator URL in debug/web.
   static String get defaultBaseUrl {
     if (envBaseUrl.isNotEmpty) return envBaseUrl;
+    if (kReleaseMode && !kIsWeb) return productionUrl;
     return defaultLocalUrl;
   }
 

@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 import json
-from typing import Any
+import re
+from typing import Any, Optional
+
+import httpx
 
 POSTCODE_COORDS: dict[str, tuple[float, float, str, int, float]] = {
     "M14": (53.4521, -2.2165, "Manchester", 365000, 6.8),
@@ -118,12 +122,46 @@ def serialize_property(conn: Any, row: Any) -> dict[str, Any]:
     }
 
 
+@lru_cache(maxsize=256)
+def _fetch_uk_postcode(norm_postcode: str) -> Optional[tuple[float, float, str]]:
+    """Query free UK Postcodes.io open API with short timeout and safe fallback."""
+    if not re.match(r"^[A-Z]{1,2}\d[A-Z\d]?\d[A-Z]{2}$", norm_postcode):
+        return None
+    try:
+        res = httpx.get(
+            f"https://api.postcodes.io/postcodes/{norm_postcode}",
+            timeout=2.0,
+        )
+        if res.status_code == 200:
+            data = res.json().get("result") or {}
+            lat = data.get("latitude")
+            lng = data.get("longitude")
+            city = data.get("admin_district") or data.get("region") or "London"
+            if isinstance(lat, (int, float)) and isinstance(lng, (int, float)):
+                return (float(lat), float(lng), str(city))
+    except Exception:
+        pass
+    return None
+
+
 def lookup_postcode_meta(postcode: str, city_hint: str = "") -> tuple[float, float, str, int, float]:
     """Return (latitude, longitude, city, est_value, yield_pct) for a UK/Dubai postcode."""
     norm = postcode.strip().upper().replace(" ", "")
-    for prefix, data in POSTCODE_COORDS.items():
-        if norm.startswith(prefix):
-            return data
+    prefix_match = next(
+        (data for prefix, data in POSTCODE_COORDS.items() if norm.startswith(prefix)),
+        None,
+    )
+    if "dubai" not in city_hint.lower() and not norm.startswith("DXB"):
+        live = _fetch_uk_postcode(norm)
+        if live:
+            lat, lng, live_city = live
+            est_val = prefix_match[3] if prefix_match else 385000
+            yield_pct = prefix_match[4] if prefix_match else 5.8
+            city_name = prefix_match[2] if prefix_match else live_city
+            return (lat, lng, city_name, est_val, yield_pct)
+
+    if prefix_match:
+        return prefix_match
     c = city_hint.strip().lower()
     if "manchester" in c:
         return (53.4808, -2.2426, "Manchester", 340000, 6.2)
